@@ -53,9 +53,21 @@ for (const mode of ['active', 'passive']) {
         assert(matching.some(item => item.body.odm_info === 'loopback-odm-fixture'), `${mode}: missing ODM on ${route}`);
       }
     }
-    assert(received.some(item => item.body?.sdk_version === '3.1.3'), `${mode}: SDK version`);
+    assert(received.some(item => item.body?.sdk_version === '3.1.4'), `${mode}: SDK version`);
+    const installs = received.filter(item => item.path.endsWith('/install'));
+    const firstOpens = installs.filter(item => item.body?.occurred_at);
+    assert.equal(firstOpens.length, 1, `${mode}: restarting to refresh consent must not create another first_open`);
+    const initialRevision = firstOpens[0].body.openai_ads_consent_revision;
+    assert.equal(firstOpens[0].body.openai_ads_measurement_consent, true);
+    const denied = installs.filter(item => item.body?.openai_ads_measurement_consent === false);
+    assert(denied.length >= 2, `${mode}: missing acknowledged-install startup consent refresh`);
+    assert(denied.every(item => item.body.openai_ads_consent_revision === initialRevision + 1), `${mode}: unchanged startup must keep consent revision`);
+    assert(installs.some(item => item.body?.openai_ads_measurement_consent === null
+      && item.body.openai_ads_user_data_consent === null
+      && item.body.openai_ads_personalization_consent === null
+      && item.body.openai_ads_consent_revision === initialRevision + 2), `${mode}: explicit unknown update must clear prior grant`);
     assert.equal(received.some(item => item.path.endsWith('/cv-schema')), mode === 'active', `${mode}: schema requests`);
-    console.log(`PASS ${mode}: install, session, events, identity, purchase context and ODM delivered; CV schema ${mode === 'active' ? 'enabled' : 'disabled'}`);
+    console.log(`PASS ${mode}: one first_open, startup consent refresh/revocation, session, events, identity, purchase context and ODM delivered; CV schema ${mode === 'active' ? 'enabled' : 'disabled'}`);
   } catch (error) {
     console.error(output); // Loopback fixture only, never production data.
     throw error;

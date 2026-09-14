@@ -1,7 +1,11 @@
-# TrackHub iOS 3.1.3 integration reference
+# TrackHub iOS 3.1.4 integration reference
 
-Pin **Exact Version 3.1.3** and commit the host application's `Package.resolved`.
+Install the `3.1.4` source tag from the
+[TrackHub Swift package](https://github.com/Alexander-kuksa/trackhub-sdk).
+Pin **Exact Version 3.1.4** and commit the host application's `Package.resolved`.
 Do not change the resolved dependency set between QA and Release upload.
+OpenAI delivery also requires the matching server migration and production rollout;
+SDK installation alone does not confirm that server release gate is complete.
 
 ## Contract
 
@@ -24,7 +28,7 @@ first report can no longer regenerate Google's `fot`. If the timestamp cannot
 be persisted, the process-local storage circuit stops measurement without
 blocking or crashing the host application; the next launch retries.
 
-## Google integrated conversion measurement (3.1.3 recommended)
+## Google integrated conversion measurement
 
 For iOS applications promoted by Google, select the `TrackHubGoogleODM` Swift
 package product. It adds Google's official On-Device Measurement runtime as an
@@ -35,6 +39,8 @@ import TrackHub
 import TrackHubGoogleODM
 
 var config = TrackHubConfig(sdkKey: "<DAIVELY_SDK_KEY>")
+// The host's original cold-start URL, if already available; never reconstruct its query.
+if let originalLaunchURL { TrackHub.handleDeepLink(originalLaunchURL) }
 TrackHubGoogleODM.start(config)
 ```
 
@@ -50,8 +56,10 @@ enriched; otherwise the value remains available to downstream conversions.
 
 The package accepts Google ODM 2.x–3.x so SwiftPM can resolve a release compatible
 with Firebase or another analytics SDK already owned by the host application.
-The resolved version must still follow Google's published Firebase compatibility
-matrix. An application that deliberately manages Google ODM itself can select
+The resolved version must still follow
+[Google's Firebase compatibility matrix](https://github.com/googleads/google-ads-on-device-conversion-ios-sdk#version-mapping-with-ga4f-sdk).
+ODM belongs to the Google path; it does not configure ChatGPT Ads or Apple postback copies.
+An application that deliberately manages Google ODM itself can select
 the core `TrackHub` product and provide the existing callback before `start`:
 
 ```swift
@@ -93,6 +101,9 @@ Before shipping, inspect the final application dependency graph and archive:
    neutral `TrackHub` product for Catalyst targets.
 6. Review the host application's privacy disclosures for Google's temporary,
    de-identified ODM signals.
+7. Check effective Debug and Release linker flags in the host archive. Preserve
+   `$(inherited) -ObjC` where required by the combined host/MMP integration;
+   a successful package build does not verify the app's final linker settings.
 
 SDK 3.0.5 also treats `wbraid` as durable one-shot re-engagement evidence on
 existing installations. A `wbraid` captured by `setGoogleClickIds` or
@@ -117,7 +128,7 @@ TrackHub.trackPurchaseCtaTapped(at: .onboarding)
 // placement is encoded as the canonical placement_name parameter.
 ```
 
-`attConsentWaitingInterval` defaults to 120 seconds in 3.1.1. This delays only
+`attConsentWaitingInterval` defaults to 120 seconds in 3.1.1 and later. This delays only
 outbound first-open delivery while ATT remains `.notDetermined`; it never blocks
 the UI or public SDK calls. Events are written to the offline queue during the
 wait. The deadline is anchored to the durable original `firstOpenAt`, so a hard
@@ -126,6 +137,12 @@ delivery immediately. If the host never requests ATT, the timeout releases the
 report without IDFA. Set the interval to `0` only when the app intentionally has
 no ATT flow. A truthful `NSUserTrackingUsageDescription` must be present in the
 host Info.plist; TrackHub intentionally never presents Apple's prompt by itself.
+
+The host owns one start and one link-forwarding route. Pass any available cold-start URL
+before start; forward later app/universal links once. Starting first and hoping a router or
+another MMP supplies the URL later does not guarantee that the first install has click context.
+Apple attribution-copy plist keys choose the postback destination, not tracking permission,
+Google consent or Google conversion-action import.
 
 ### Apple attribution ownership: active or passive (3.1.3)
 
@@ -237,6 +254,38 @@ technically available; it never changes either Google consent value. With
 missing EEA consent, the independent server default supplies the effective
 `ad_user_data` grant that can permit IDFA delivery.
 
+Pass the complete saved Google/PIPL snapshot on each launch and update. Omitted native fields
+become unknown rather than preserving a prior stored decision. Never substitute a grant for
+unknown/denied to improve a test result. The server's current delivery-first mode preserves
+truthful metadata but does not apply legal delivery suppression unless the operator enables
+`LEGAL_DELIVERY_FILTERS_ENABLED`. Review actual wire diagnostics and obtain privacy approval;
+this describes technical behavior, not compliance certification.
+
+OpenAI Ads consent is separate in 3.1.4: `openAiAdsConsent` carries `measurement`, `userData`
+and `personalization` tri-state signals; `updateOpenAiAdsConsent` updates the snapshot.
+Only an explicit OpenAI measurement grant permits that destination. Unknown/omitted blocks
+OpenAI, not Google. ATT authorization and Google consent do not substitute for this grant.
+
+## React Native and marketer handoff
+
+`@trackhub/react-native` 0.1.0 wraps this native SDK rather than creating a separate JS measurement
+pipeline. Follow its installation guide, native rebuild and lockfile requirements; do not add
+another TrackHub native start or a second ODM binary. Automatic RN startup owns initial/warm
+Linking with a bounded initial-URL wait. A strict pre-JS cold-capture gate still requires native
+host integration; manual routers must capture the original initial URL before starting in manual mode.
+
+The marketer configures the iOS app/platform Link ID, not the advertiser Customer ID, and imports
+the intended app actions in Google Ads. Keep native `first_open`; the optional `install_confirmed`
+custom event is not a Download replacement. Do not synthesize another install or mislabel it as
+Purchase/Add to cart. Billing value/currency comes from authenticated server revenue, never the SDK.
+Refund ledger correction is not proof of a Google conversion retraction.
+
+For acceptance, keep SDK receipt, Google HTTP acceptance, attribution claim/callback and counted Ads
+conversion separate. Compare the exact imported action in **All conv. (by conv. time)** using the
+advertiser timezone. Primary/Secondary controls goals and bidding, not matching. Setup ownership
+and full Google/RN examples live in the
+[Daively integration runbook](https://github.com/Alexander-kuksa/trackhub/blob/main/docs/INTEGRATION_GOOGLE_ADS.md).
+
 ## Public methods
 
 | Method | Purpose |
@@ -250,6 +299,7 @@ missing EEA consent, the independent server default supplies the effective
 | `attribution` | Read the installation attribution snapshot |
 | `requestAppTrackingTransparency` | Host-triggered ATT prompt |
 | `updateGoogleAdsConsent` / `updatePIPLConsent` | Change consent after startup |
+| `updateOpenAiAdsConsent` | Change the separate OpenAI Ads consent snapshot |
 | `updateCountryCode` | Change a trusted country fallback |
 | `gdprForgetMe` | Immediate stop plus durable installation erasure |
 
@@ -304,7 +354,7 @@ TrackHub.attribution { snapshot in
 
 ## Release checklist
 
-1. Resolve TrackHub 3.1.1+ and confirm the dependency graph contains no Apphud or RevenueCat through TrackHub.
+1. Resolve TrackHub **3.1.4** and confirm the dependency graph contains no Apphud or RevenueCat through TrackHub.
 2. For Google-promoted iOS apps, select `TrackHubGoogleODM`, verify the resolved Google ODM/Firebase versions, and start through `TrackHubGoogleODM.start`.
 3. Add a truthful `NSUserTrackingUsageDescription`; present the host explanation and call `requestAppTrackingTransparency` while the app is active.
 4. If Singular coexists and Daively owns conversion values, set `manualSkanConversionManagement = true`; keep Singular ODM enabled when its external reporting is required.
@@ -315,9 +365,12 @@ TrackHub.attribution { snapshot in
 9. Exercise provider anonymous ID, login ID, logout, and restore without changing `install_uid`.
 10. Complete an Apphud/RevenueCat sandbox purchase and verify the authenticated server event plus `trackPurchaseObserved` context.
 11. If Apple verification is enabled, verify reconciliation confirms; otherwise verify lower-trust money remains visible.
-12. Test offline queue, process restart during ATT/ODM wait, and exactly-once drain.
+12. Test offline queue, process restart during ATT/ODM wait, and server-deduplicated drain; HTTP retries can occur.
 13. Test `gdprForgetMe` offline and after relaunch.
 14. Confirm SDK Key, install credential and raw external identity are absent from logs/crash metadata.
+15. Use `TrackHubConfig(sdkKey: key, environment: .testLab(token: runToken))` for isolated QA;
+    `integrationTestToken` is not a current public startup property. Production canary requires
+    separate approval and a report-level check; Google App Conversion API has no sandbox.
 
 ## Upgrade from 2.x
 

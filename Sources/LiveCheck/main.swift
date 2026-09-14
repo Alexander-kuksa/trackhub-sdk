@@ -41,9 +41,22 @@ if loopbackFixture {
     configuration.googleOnDeviceMeasurementResultProvider = { _, completion in
         completion(.available("loopback-odm-fixture"))
     }
+    configuration.openAiAdsConsent = TrackHubOpenAiAdsConsent(measurement: .granted, userData: .denied)
 }
 MainActor.assumeIsolated { TrackHub.start(configuration) }
 RunLoop.main.run(until: Date().addingTimeInterval(4))
+
+if loopbackFixture {
+    // Exercise existing-install startup refresh without sending another first_open.
+    // Replaying an identical cached snapshot must not invent a new consent revision.
+    configuration.openAiAdsConsent = TrackHubOpenAiAdsConsent(measurement: .denied, userData: .denied)
+    MainActor.assumeIsolated { TrackHub.start(configuration) }
+    RunLoop.main.run(until: Date().addingTimeInterval(1))
+    MainActor.assumeIsolated { TrackHub.start(configuration) }
+    RunLoop.main.run(until: Date().addingTimeInterval(1))
+    TrackHub.updateOpenAiAdsConsent(TrackHubOpenAiAdsConsent())
+    RunLoop.main.run(until: Date().addingTimeInterval(1))
+}
 
 // trackEvent → POST /sdk/track (plus the on-device SKAN update, no-op off-device).
 // Revenue is intentionally absent: Apphud/S2S is authoritative for money.

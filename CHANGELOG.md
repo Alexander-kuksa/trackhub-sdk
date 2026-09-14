@@ -1,5 +1,20 @@
 # Changelog
 
+## 3.1.4 — 2026-09-14
+
+- Add independent OpenAI measurement, user-data and personalization consent
+  through `TrackHubConfig.openAiAdsConsent` and `updateOpenAiAdsConsent`.
+- Send full tri-state snapshots with an installation-scoped increasing revision;
+  explicit unknown clears prior grants and stale queued snapshots cannot restore
+  newer server-recorded revocations. Privacy erasure clears the local snapshot.
+- Google consent, ATT/ODM and active/passive Apple attribution ownership remain
+  unchanged. OpenAI does not use IDFA or Google ODM.
+
+Requires platform migration `0089_openai_destination_consent` and its delivery
+policy release before enabling ChatGPT Ads. This SDK does not create consent or
+guarantee preservation of a click reference through a fresh iOS App Store install.
+The host must pass actual CMP decisions and update them after changes.
+
 ## 3.1.3 — 2026-09-08
 
 Explicit Apple attribution ownership, without disabling Daively measurement.

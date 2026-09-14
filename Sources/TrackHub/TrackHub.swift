@@ -75,7 +75,7 @@ public enum TrackHubSalesEvent: String, Sendable, Equatable {
 
 public enum TrackHub {
     /// SDK version reported to the platform for integration detection.
-    public static let sdkVersion = "3.1.3"
+    public static let sdkVersion = "3.1.4"
 
     private static let queue = DispatchQueue(label: "com.trackhub.sdk")
     private static var config: Config?
@@ -179,6 +179,10 @@ public enum TrackHub {
     private static let piplConsentKey = "trackhub.consent.pipl"
     private static let crossBorderTransferConsentKey = "trackhub.consent.cross_border_transfer"
     private static let adsMeasurementConsentKey = "trackhub.consent.ads_measurement"
+    private static let openAiMeasurementKey = "trackhub.consent.openai.measurement"
+    private static let openAiUserDataKey = "trackhub.consent.openai.user_data"
+    private static let openAiPersonalizationKey = "trackhub.consent.openai.personalization"
+    private static let openAiConsentRevisionKey = "trackhub.consent.openai.revision"
     private static let adAttributionConversionTagKey = "trackhub.ad_attribution.conversion_tag"
     private static let externalIdentitiesKey = "trackhub.external_identities.v3"
     private static let externalIdentityAckKey = "trackhub.external_identity_ack.v3"
@@ -273,6 +277,7 @@ public enum TrackHub {
             credentialsFailureSignaled = false
             persistGoogleAdsConsent(configuration.googleAdsConsent)
             persistPIPLConsent(configuration.piplConsent)
+            persistOpenAiAdsConsent(configuration.openAiAdsConsent, forceRevision: false)
             if let country = normalizedCountryCode(configuration.countryCode) {
                 UserDefaults.standard.set(country, forKey: countryCodeKey)
             }
@@ -358,6 +363,9 @@ public enum TrackHub {
                 applyLocalInstallConversionRule()
             }
             reportInstallIfNeeded()
+            // Existing installations can skip their install report entirely.
+            // Refresh current startup consent without creating another first_open.
+            if config?.integrationTestToken == nil { reportConsentUpdateIfInstalled() }
             syncPersistedExternalIdentities()
             reportPushTokenIfAvailable()
             fetchAttributionIfNeeded()
@@ -816,6 +824,39 @@ public enum TrackHub {
         guard !isPrivacyStopRequested(), !isRuntimeCircuitOpen() else { return }
         persistPIPLConsent(consent)
         queue.async { reportConsentUpdateIfInstalled() }
+    }
+
+    /// Full OpenAI-specific snapshot; unknown clears an earlier grant. The
+    /// revision prevents an older queued report from restoring revoked consent.
+    public static func updateOpenAiAdsConsent(_ consent: TrackHubOpenAiAdsConsent) {
+        guard !isPrivacyStopRequested(), !isRuntimeCircuitOpen() else { return }
+        queue.async {
+            guard !isPrivacyStopRequested(), !isRuntimeCircuitOpen() else { return }
+            persistOpenAiAdsConsent(consent)
+            reportConsentUpdateIfInstalled()
+        }
+    }
+
+    /// `forceRevision` is false for cached startup config and true for explicit
+    /// host/CMP updates. Reopening an app must not masquerade as a new consent decision.
+    static func persistOpenAiAdsConsent(
+        _ consent: TrackHubOpenAiAdsConsent,
+        defaults: UserDefaults = .standard,
+        forceRevision: Bool = true
+    ) {
+        let fields = [
+            (openAiMeasurementKey, consent.measurement),
+            (openAiUserDataKey, consent.userData),
+            (openAiPersonalizationKey, consent.personalization),
+        ]
+        let changed = fields.contains { defaults.object(forKey: $0.0) as? Bool != $0.1.boolValue }
+        let previous = min(2_147_483_647, max(0, defaults.integer(forKey: openAiConsentRevisionKey)))
+        for (key, status) in fields {
+            if let value = status.boolValue { defaults.set(value, forKey: key) }
+            else { defaults.removeObject(forKey: key) }
+        }
+        let revision = previous == 0 ? 1 : (forceRevision || changed ? min(2_147_483_647, previous + 1) : previous)
+        defaults.set(revision, forKey: openAiConsentRevisionKey)
     }
 
     private static func persistGoogleAdsConsent(_ consent: TrackHubGoogleAdsConsent) {
@@ -1420,6 +1461,7 @@ public enum TrackHub {
 
     private static func appendConsent(to body: inout [String: Any]) {
         let defaults = UserDefaults.standard
+        openAiAdsConsentPayload(defaults: defaults).forEach { body[$0.key] = $0.value }
         if defaults.object(forKey: adUserDataKey) != nil {
             body["ad_user_data"] = defaults.bool(forKey: adUserDataKey)
         }
@@ -1442,6 +1484,20 @@ public enum TrackHub {
         let status = trackingAuthorizationStatus(ATTrackingManager.trackingAuthorizationStatus)
         if status != .unavailable { body["att_status"] = status.rawValue }
         #endif
+    }
+
+    static func openAiAdsConsentPayload(defaults: UserDefaults) -> [String: Any] {
+        var body: [String: Any] = [:]
+        // Unlike legacy optional fields, explicit null clears an older grant.
+        for (field, key) in [
+            ("openai_ads_measurement_consent", openAiMeasurementKey),
+            ("openai_ads_user_data_consent", openAiUserDataKey),
+            ("openai_ads_personalization_consent", openAiPersonalizationKey),
+        ] {
+            body[field] = defaults.object(forKey: key) ?? NSNull()
+        }
+        body["openai_ads_consent_revision"] = max(1, defaults.integer(forKey: openAiConsentRevisionKey))
+        return body
     }
 
     private static func reportConsentUpdate() {
@@ -1908,6 +1964,7 @@ public enum TrackHub {
             openAiOpprefKey, pendingOpenAiOpprefKey, appInstanceIdKey, odmInfoKey,
             adUserDataKey, adPersonalizationKey, eeaKey,
             piplConsentKey, crossBorderTransferConsentKey, adsMeasurementConsentKey,
+            openAiMeasurementKey, openAiUserDataKey, openAiPersonalizationKey, openAiConsentRevisionKey,
             countryCodeKey, adAttributionConversionTagKey,
             externalIdentitiesKey, externalIdentityAckKey,
             installSentKey, firstOpenAtKey, schemaCacheKey,

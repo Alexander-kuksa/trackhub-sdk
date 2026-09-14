@@ -57,6 +57,24 @@ public struct TrackHubPIPLConsent: Sendable, Equatable {
     }
 }
 
+/// OpenAI destination permission, independent of Google Consent Mode and ATT.
+/// Supply actual host/CMP decisions; unknown measurement is not a grant.
+public struct TrackHubOpenAiAdsConsent: Sendable, Equatable {
+    public var measurement: TrackHubConsentStatus
+    public var userData: TrackHubConsentStatus
+    public var personalization: TrackHubConsentStatus
+
+    public init(
+        measurement: TrackHubConsentStatus = .unknown,
+        userData: TrackHubConsentStatus = .unknown,
+        personalization: TrackHubConsentStatus = .unknown
+    ) {
+        self.measurement = measurement
+        self.userData = userData
+        self.personalization = personalization
+    }
+}
+
 public enum TrackHubDeliveryFailure: Sendable, Equatable {
     /// The server rejected the SDK credential after clock-skew recovery. The
     /// host should ship a build containing the currently issued SDK Key.
@@ -101,6 +119,7 @@ public struct TrackHubConfig: Sendable, CustomStringConvertible {
     public var attConsentWaitingInterval: TimeInterval = Self.defaultATTConsentWaitingInterval
     public var googleAdsConsent = TrackHubGoogleAdsConsent()
     public var piplConsent = TrackHubPIPLConsent()
+    public var openAiAdsConsent = TrackHubOpenAiAdsConsent()
     public var firebaseAppInstanceId: String?
     public var googleOnDeviceMeasurementInfo: String?
     public var googleOnDeviceMeasurementInfoProvider: TrackHubGoogleOnDeviceMeasurementInfoProvider?
