@@ -117,7 +117,7 @@ import Foundation
     }
 
     private static func read(_ fileURL: URL) -> (raw: String, date: Date)? {
-        guard let data = try? Data(contentsOf: fileURL), data.count <= 64,
+        guard let data = try? BoundedFile.read(fileURL, maxBytes: 64),
               let raw = String(data: data, encoding: .utf8)
         else { return nil }
         return valid(raw.trimmingCharacters(in: .whitespacesAndNewlines))

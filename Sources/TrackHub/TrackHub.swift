@@ -1056,6 +1056,10 @@ public enum TrackHub {
            normalizedDeduplicationId.utf8.count > 256 {
             return log("trackEvent deduplicationId exceeds 256 UTF-8 bytes — skipped")
         }
+        guard let callbackSnapshot = EventParameterSnapshot.copy(callbackParams),
+              let partnerSnapshot = EventParameterSnapshot.copy(partnerParams) else {
+            return log("trackEvent parameters exceed safe JSON limits — skipped")
+        }
         queue.async {
             guard !isRuntimeCircuitOpen() else { return }
             guard config != nil else { return log("trackEvent(\(name)) before start — skipped") }
@@ -1084,8 +1088,8 @@ public enum TrackHub {
             }
             appendOdmInfo(to: &body)
             appendAppConversionDeviceIdentifier(to: &body)
-            if !callbackParams.isEmpty { body["callback_params"] = callbackParams }
-            if !partnerParams.isEmpty { body["partner_params"] = partnerParams }
+            if !callbackSnapshot.isEmpty { body["callback_params"] = callbackSnapshot }
+            if !partnerSnapshot.isEmpty { body["partner_params"] = partnerSnapshot }
             send(path: "sdk/track", body: body)
         }
         track(
@@ -1878,7 +1882,7 @@ public enum TrackHub {
         ) {
             for file in files where file.lastPathComponent.hasPrefix("trackhub_privacy_")
                 && file.lastPathComponent != "trackhub_privacy_v2.json" {
-                if let data = try? Data(contentsOf: file), data.count <= 1_024 {
+                if let data = try? BoundedFile.read(file, maxBytes: 1_024) {
                     candidates.append((data, file, nil))
                 }
             }
@@ -1930,11 +1934,11 @@ public enum TrackHub {
 
     private static func loadPendingErasure() -> PendingPrivacyErasure? {
         let file = pendingErasureFileURL()
-        if let data = try? Data(contentsOf: file), data.count <= 1_024,
+        if let data = try? BoundedFile.read(file, maxBytes: 1_024),
            let pending = try? JSONDecoder().decode(PendingPrivacyErasure.self, from: data) {
             return pending
         }
-        guard let legacy = UserDefaults.standard.data(forKey: privacyPendingKey),
+        guard let legacy = UserDefaults.standard.data(forKey: privacyPendingKey), legacy.count <= 1_024,
               let pending = try? JSONDecoder().decode(PendingPrivacyErasure.self, from: legacy)
         else { return nil }
         _ = persistPendingErasure(pending)

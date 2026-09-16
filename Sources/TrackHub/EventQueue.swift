@@ -86,23 +86,26 @@ import Foundation
         maxItemBytes: Int = EventQueue.defaultMaxItemBytes,
         url: URL
     ) {
-        self.maxItems = max(1, maxItems)
-        self.maxBytes = max(1, maxBytes)
-        self.maxItemBytes = max(1, min(maxItemBytes, maxBytes))
+        self.maxItems = max(1, min(maxItems, Self.defaultMaxItems))
+        self.maxBytes = max(1, min(maxBytes, Self.defaultMaxBytes))
+        self.maxItemBytes = max(1, min(maxItemBytes, self.maxBytes))
         self.url = url
         self.storageNeedsReload = false
         self.storageFailure = false
         self.items = []
 
         let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        if fileSize > maxBytes * 2 {
+        if fileSize > self.maxBytes * 2 {
             quarantineStorage()
             return
         }
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         let data: Data
         do {
-            data = try Data(contentsOf: url, options: .mappedIfSafe)
+            data = try BoundedFile.read(url, maxBytes: self.maxBytes * 2)
+        } catch BoundedFile.Failure.oversized {
+            quarantineStorage()
+            return
         } catch {
             // A protected file can be temporarily unreadable before the first
             // device unlock. Do not overwrite a queue we have not loaded.
@@ -294,7 +297,7 @@ import Foundation
     private func reloadStorageIfNeeded() -> Bool {
         guard storageNeedsReload else { return true }
         do {
-            let data = try Data(contentsOf: url, options: .mappedIfSafe)
+            let data = try BoundedFile.read(url, maxBytes: maxBytes * 2)
             if let decoded = try? JSONDecoder().decode([PendingReport].self, from: data) {
                 let deferred = items
                 items = decoded
@@ -314,6 +317,11 @@ import Foundation
                 trimToLimits()
                 return deferred.isEmpty && loaded == items ? true : persist()
             }
+            quarantineStorage()
+            storageNeedsReload = false
+            trimToLimits()
+            return persist()
+        } catch BoundedFile.Failure.oversized {
             quarantineStorage()
             storageNeedsReload = false
             trimToLimits()

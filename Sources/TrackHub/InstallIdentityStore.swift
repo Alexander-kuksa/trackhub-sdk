@@ -129,7 +129,7 @@ import Foundation
     }
 
     private static func read(_ fileURL: URL) -> String? {
-        guard let data = try? Data(contentsOf: fileURL), data.count <= 128,
+        guard let data = try? BoundedFile.read(fileURL, maxBytes: 128),
               let raw = String(data: data, encoding: .utf8)
         else { return nil }
         return valid(raw.trimmingCharacters(in: .whitespacesAndNewlines))

@@ -103,13 +103,25 @@ import Foundation
         schema: ConversionSchema, event: String, revenueCents: Int? = nil
     ) -> ConversionUpdate? {
         guard let rule = schema.rules.first(where: { $0.event == event }) else { return nil }
+        // Server/cache data must never reach trapping Int arithmetic or Apple
+        // APIs with an invalid conversion range.
+        guard schema.schemaVersion >= 0, (0...63).contains(rule.from),
+              (rule.from...63).contains(rule.to) else { return nil }
+        if let coarse = rule.coarse, !["low", "medium", "high"].contains(coarse) { return nil }
 
         var fine = rule.from
         if let revenue = revenueCents,
            let low = rule.revenueLowCents,
            let high = rule.revenueHighCents,
            high > low, rule.to > rule.from {
-            let ratio = Double(revenue - low) / Double(high - low)
+            // Checked subtraction preserves narrow ranges near Int.max while
+            // avoiding overflow for ranges spanning Int.min ... Int.max.
+            let (offset, offsetOverflow) = revenue.subtractingReportingOverflow(low)
+            let (span, spanOverflow) = high.subtractingReportingOverflow(low)
+            let numerator = offsetOverflow ? Double(revenue) - Double(low) : Double(offset)
+            let denominator = spanOverflow ? Double(high) - Double(low) : Double(span)
+            let ratio = numerator / denominator
+            guard ratio.isFinite else { return nil }
             let clamped = min(1.0, max(0.0, ratio))
             fine = rule.from + Int((clamped * Double(rule.to - rule.from)).rounded())
         }
