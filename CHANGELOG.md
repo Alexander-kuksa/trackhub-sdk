@@ -1,5 +1,49 @@
 # Changelog
 
+## 3.1.5 — Unreleased (draft)
+
+A first-open ATT hold that cannot lose an installation. Before 3.1.5 the install
+report was not built while the hold was active, and only Daively's ATT callback
+or an in-process timer ended it. The timer cannot run in a suspended app, so a
+user who left during the wait and never returned was never reported.
+
+- Leaving the foreground ends the hold. The install is queued at once and sent
+  under a bounded iOS background task, requested synchronously in
+  `didEnterBackground` and only while the first open is unacknowledged. The task
+  ends when the install is accepted or rejected, on privacy erasure, or when iOS
+  reclaims the time; an unsent report stays in the durable queue for the next
+  launch. A repeated `start` cannot restart the hold while that delivery runs.
+- An ATT decision made outside Daively, through the host's own
+  `ATTrackingManager` prompt, ends the hold within about a second: the SDK
+  checks the status once per second while the hold lasts and again on
+  `didBecomeActive`. `didBecomeActive` also ends a hold whose original deadline
+  passed while the app was suspended.
+- No hold starts without a non-empty `NSUserTrackingUsageDescription`, because
+  no ATT result could end it.
+- Privacy erasure (`gdprForgetMe` or a server privacy stop) now also ends an
+  active hold and its timers without building the install. In 3.1.1–3.1.4 a
+  later hold timeout could write a new installation identity to disk after the
+  erasure; nothing was sent.
+- Unchanged 3.1.2 guarantees: reports buffered during the hold receive permitted
+  IDFA/IDFV and ODM before their first dispatch, the install is delivered first,
+  and the first dispatched body is persisted before HTTP and never rewritten. An
+  ODM wait still running when the app leaves (five seconds by default) keeps
+  applying. The 120-second default, 360-second cap and ten-minute enrichment
+  window are unchanged.
+- Includes the post-3.1.4 crash containment: bounded, detached event parameters,
+  size-bounded storage reads and conversion-value arithmetic that cannot trap on
+  invalid schema data.
+
+Trade-off: a user who leaves before answering ATT is reported without IDFA in
+first_open. A later answer through `requestAppTrackingTransparency` still sends
+the existing consent update for the accepted install.
+
+A host-app update is required; already-reported installations are unaffected.
+Before release, verify an archived Release build on a real iPhone: leave during
+the hold without returning and confirm the install arrives; answer a
+host-presented ATT prompt; build without the usage description; and let the
+background time expire while offline, then relaunch.
+
 ## 3.1.4 — 2026-09-14
 
 - Add independent OpenAI measurement, user-data and personalization consent

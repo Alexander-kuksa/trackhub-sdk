@@ -3,8 +3,11 @@ import Foundation
 import UIKit
 
 /// Bridges UIApplication foreground/background notifications to the (pure)
-/// SessionTracker. iOS-only; excluded from the macOS parity build, so the
-/// session state machine itself is tested directly via SessionTracker.
+/// SessionTracker and the first-open ATT hold. iOS-only; excluded from the
+/// macOS parity build, so both state machines are tested directly.
+///
+/// Callbacks run synchronously on the posting (main) thread: the background
+/// callback must request execution time before didEnterBackground returns.
 final class LifecycleObserver {
     private let onForeground: () -> Void
     private let onBackground: () -> Void

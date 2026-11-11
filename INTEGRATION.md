@@ -1,8 +1,8 @@
-# TrackHub iOS 3.1.4 integration reference
+# TrackHub iOS 3.1.5 integration reference
 
-Install the `3.1.4` source tag from the
+Install the `3.1.5` source tag from the
 [TrackHub Swift package](https://github.com/Alexander-kuksa/trackhub-sdk).
-Pin **Exact Version 3.1.4** and commit the host application's `Package.resolved`.
+Pin **Exact Version 3.1.5** and commit the host application's `Package.resolved`.
 Do not change the resolved dependency set between QA and Release upload.
 OpenAI delivery also requires the matching server migration and production rollout;
 SDK installation alone does not confirm that server release gate is complete.
@@ -51,8 +51,9 @@ unsupported region, Google runtime error, or unavailable TrackHub server never
 blocks application startup and never disables measurement: reports enter the
 durable queue and delivery proceeds fail-silent. Version 3.1.1 also accepts and
 caches a valid provider result that arrives after the five-second delivery
-boundary. If ATT is still holding the first report, the buffered install is
-enriched; otherwise the value remains available to downstream conversions.
+boundary. If ATT is still holding the first report, the install is built with
+that value when the hold ends; otherwise the value remains available to
+downstream conversions.
 
 The package accepts Google ODM 2.x–3.x so SwiftPM can resolve a release compatible
 with Firebase or another analytics SDK already owned by the host application.
@@ -128,15 +129,33 @@ TrackHub.trackPurchaseCtaTapped(at: .onboarding)
 // placement is encoded as the canonical placement_name parameter.
 ```
 
-`attConsentWaitingInterval` defaults to 120 seconds in 3.1.1 and later. This delays only
-outbound first-open delivery while ATT remains `.notDetermined`; it never blocks
-the UI or public SDK calls. Events are written to the offline queue during the
-wait. The deadline is anchored to the durable original `firstOpenAt`, so a hard
-kill cannot restart another full 120-second wait. A resolved ATT result releases
-delivery immediately. If the host never requests ATT, the timeout releases the
-report without IDFA. Set the interval to `0` only when the app intentionally has
-no ATT flow. A truthful `NSUserTrackingUsageDescription` must be present in the
-host Info.plist; TrackHub intentionally never presents Apple's prompt by itself.
+`attConsentWaitingInterval` defaults to 120 seconds in 3.1.1 and later. It delays only
+outbound first-open delivery while ATT remains `.notDetermined` and the app stays in
+the foreground; it never blocks the UI or public SDK calls. Sessions and events are
+written to the offline queue during the wait. The install report itself is built
+only when the wait ends, so that it can carry the ATT result. Since 3.1.5 the wait
+ends at the first of:
+
+- an ATT result: immediately through `requestAppTrackingTransparency`, or within
+  about a second when the host presented Apple's prompt through
+  `ATTrackingManager` itself (the SDK checks the status once per second during
+  the wait and on `didBecomeActive`);
+- the app leaving the foreground: the install is queued at once and sent under a
+  bounded iOS background task. If iOS suspends the app before the request
+  completes, the report stays in the durable queue and is sent on the next launch;
+- the deadline, anchored to the durable original `firstOpenAt`, so a hard kill
+  cannot restart another full 120-second wait. A deadline that passed while the
+  app was suspended is applied on the next `didBecomeActive`.
+
+The wait never starts without a non-empty `NSUserTrackingUsageDescription` in the
+host Info.plist, for an already-reported installation, in Test Lab, or again from a
+repeated `start` while that background delivery is still running. If the host
+never requests ATT, the deadline or leaving the app releases the report without
+IDFA. A user who leaves before answering ATT is reported without IDFA in
+first_open even if they authorize later. Set the interval to `0` only when the app
+intentionally has no ATT flow. TrackHub intentionally never presents Apple's prompt
+by itself; prefer `requestAppTrackingTransparency`, which releases the wait the
+moment the user answers.
 
 The host owns one start and one link-forwarding route. Pass any available cold-start URL
 before start; forward later app/universal links once. Starting first and hoping a router or
@@ -354,9 +373,9 @@ TrackHub.attribution { snapshot in
 
 ## Release checklist
 
-1. Resolve TrackHub **3.1.4** and confirm the dependency graph contains no Apphud or RevenueCat through TrackHub.
+1. Resolve TrackHub **3.1.5** and confirm the dependency graph contains no Apphud or RevenueCat through TrackHub.
 2. For Google-promoted iOS apps, select `TrackHubGoogleODM`, verify the resolved Google ODM/Firebase versions, and start through `TrackHubGoogleODM.start`.
-3. Add a truthful `NSUserTrackingUsageDescription`; present the host explanation and call `requestAppTrackingTransparency` while the app is active.
+3. Add a truthful `NSUserTrackingUsageDescription` (without it there is no first-open ATT wait); present the host explanation and call `requestAppTrackingTransparency` while the app is active.
 4. If Singular coexists and Daively owns conversion values, set `manualSkanConversionManagement = true`; keep Singular ODM enabled when its external reporting is required.
 5. Forward cold-start and subsequent deep/universal links to `TrackHub.handleDeepLink` before `start` when the host already has the URL.
 6. Start with one SDK Key and link the chosen billing provider with one explicit `setExternalIdentity` call.
@@ -365,7 +384,7 @@ TrackHub.attribution { snapshot in
 9. Exercise provider anonymous ID, login ID, logout, and restore without changing `install_uid`.
 10. Complete an Apphud/RevenueCat sandbox purchase and verify the authenticated server event plus `trackPurchaseObserved` context.
 11. If Apple verification is enabled, verify reconciliation confirms; otherwise verify lower-trust money remains visible.
-12. Test offline queue, process restart during ATT/ODM wait, and server-deduplicated drain; HTTP retries can occur.
+12. Test offline queue, process restart during ATT/ODM wait, leaving the app during the ATT wait without returning (the install must still arrive), and server-deduplicated drain; HTTP retries can occur.
 13. Test `gdprForgetMe` offline and after relaunch.
 14. Confirm SDK Key, install credential and raw external identity are absent from logs/crash metadata.
 15. Use `TrackHubConfig(sdkKey: key, environment: .testLab(token: runToken))` for isolated QA;

@@ -130,7 +130,13 @@ import Foundation
     /// see the installation before either, so an undelivered production install
     /// always goes first; all remaining reports keep their original order.
     @_spi(Testing) public var nextForDelivery: PendingReport? {
-        items.first(where: { $0.kind == "production_install" }) ?? items.first
+        undeliveredProductionInstall ?? items.first
+    }
+
+    /// The one-shot production install while it is still on the device. It is
+    /// delivered first and bounds first-open background execution time.
+    @_spi(Testing) public var undeliveredProductionInstall: PendingReport? {
+        items.first(where: { $0.kind == "production_install" })
     }
 
     /// Returns the accepted report id, or nil when serialization/storage limits

@@ -446,7 +446,9 @@ check(
         waitingInterval: 120,
         status: .notDetermined,
         installAlreadySent: false,
-        integrationTest: false
+        integrationTest: false,
+        hasTrackingUsageDescription: true,
+        backgroundDeliveryActive: false
     ),
     "a first production session waits while ATT is not determined"
 )
@@ -455,7 +457,9 @@ check(
         waitingInterval: 120,
         status: .authorized,
         installAlreadySent: false,
-        integrationTest: false
+        integrationTest: false,
+        hasTrackingUsageDescription: true,
+        backgroundDeliveryActive: false
     ),
     "a resolved ATT status never delays the first session"
 )
@@ -464,7 +468,9 @@ check(
         waitingInterval: 120,
         status: .notDetermined,
         installAlreadySent: true,
-        integrationTest: false
+        integrationTest: false,
+        hasTrackingUsageDescription: true,
+        backgroundDeliveryActive: false
     ),
     "ATT waiting applies only before the first install report"
 )
@@ -473,9 +479,33 @@ check(
         waitingInterval: 120,
         status: .notDetermined,
         installAlreadySent: false,
-        integrationTest: true
+        integrationTest: true,
+        hasTrackingUsageDescription: true,
+        backgroundDeliveryActive: false
     ),
     "Integration Test Lab is never held by the ATT timer"
+)
+check(
+    !TrackHub.shouldDelayFirstSessionForATT(
+        waitingInterval: 120,
+        status: .notDetermined,
+        installAlreadySent: false,
+        integrationTest: false,
+        hasTrackingUsageDescription: false,
+        backgroundDeliveryActive: false
+    ),
+    "no ATT wait starts without NSUserTrackingUsageDescription"
+)
+check(
+    !TrackHub.shouldDelayFirstSessionForATT(
+        waitingInterval: 120,
+        status: .notDetermined,
+        installAlreadySent: false,
+        integrationTest: false,
+        hasTrackingUsageDescription: true,
+        backgroundDeliveryActive: true
+    ),
+    "a repeated start cannot restart the ATT wait during background first-open delivery"
 )
 
 // ── Google ODM first-open enrichment wait ───────────────────────────────────────────────
