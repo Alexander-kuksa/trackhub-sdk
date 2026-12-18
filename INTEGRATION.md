@@ -242,24 +242,18 @@ ignores it.
 When upgrading from 3.0.2, the SDK deletes the retired install-scoped geography
 cache and removes any queued `install_geo_refresh` report before delivery.
 
-## Consent defaults (3.0.3)
+## Consent defaults
 
-`TrackHubGoogleAdsConsent()` defaults both signals to `.unknown`, and the public
-consent API is optional for a basic integration. TrackHub never presents a
-second Google consent UI. Daively fills missing signals with `GRANTED`
-globally, including confirmed EEA and unknown geography. An explicit CMP value
-always wins. Confirmed-EEA and unknown-geo grants are observable server-side
-and have separate operator kill switches. ATT authorization only makes IDFA
-technically available; it never changes either Google consent value. With
-missing EEA consent, the independent server default supplies the effective
-`ad_user_data` grant that can permit IDFA delivery.
+Both Google consent signals start as unknown. Forward the complete saved CMP
+decision on launch and after every change. Missing fields reset to unknown.
+The SDK does not present a consent dialog. The backend defaults missing Google
+signals to denied for confirmed EEA traffic. Deployments can override that
+default. Unknown geography and wider delivery enforcement have separate settings.
+Check the effective destination settings and use synthetic events for validation.
 
-Pass the complete saved Google/PIPL snapshot on each launch and update. Omitted native fields
-become unknown rather than preserving a prior stored decision. Never substitute a grant for
-unknown/denied to improve a test result. The server's current delivery-first mode preserves
-truthful metadata but does not apply legal delivery suppression unless the operator enables
-`LEGAL_DELIVERY_FILTERS_ENABLED`. Review actual wire diagnostics and obtain privacy approval;
-this describes technical behavior, not compliance certification.
+ATT authorization affects IDFA availability. It never grants Google consent.
+The server omits limited IDFV from Google App Conversion requests. Configure
+the host app's ATT explanation and permission flow independently.
 
 OpenAI Ads consent is separate in 3.1.5: `openAiAdsConsent` carries `measurement`, `userData`
 and `personalization` tri-state signals; `updateOpenAiAdsConsent` updates the snapshot.
