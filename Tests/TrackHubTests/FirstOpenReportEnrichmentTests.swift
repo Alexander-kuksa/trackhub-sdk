@@ -56,6 +56,59 @@ final class FirstOpenReportEnrichmentTests: XCTestCase {
         XCTAssertEqual(result["odm_info"] as? String, "opaque-test-info")
     }
 
+    func testBufferedSessionSurvivesRestartAndMatchesLaterInstallAtFirstDispatch() throws {
+        try withQueue { queue, url in
+            // The session is captured before ATT resolves; the install is
+            // constructed later with the now-authorized IDFA and late ODM.
+            let session = try report(metadata: eligibility)
+            XCTAssertNotNil(queue.enqueue(session))
+            let restarted = EventQueue(url: url)
+            XCTAssertEqual(restarted.items.first?.firstOpenEnrichment, eligibility)
+            let install = PendingReport(id: "install-report", path: "install",
+                body: try XCTUnwrap(enrich(try report(path: "install", metadata: eligibility))),
+                createdAt: now.addingTimeInterval(10), kind: "production_install", dedupeKey: "install-key")
+            XCTAssertNotNil(restarted.enqueue(install))
+
+            let sentInstall = try XCTUnwrap(restarted.prepareNextForDispatch { self.enrich($0) })
+            XCTAssertEqual(sentInstall.id, install.id)
+            XCTAssertTrue(restarted.remove(id: sentInstall.id))
+            let sentSession = try XCTUnwrap(restarted.prepareNextForDispatch { self.enrich($0) })
+            let installBody = try json(sentInstall.body)
+            let sessionBody = try json(sentSession.body)
+            for key in ["odm_info", "device_id", "device_id_type", "limit_ad_tracking"] {
+                XCTAssertEqual(sessionBody[key] as? NSObject, installBody[key] as? NSObject, key)
+                XCTAssertNotNil(sessionBody[key], key)
+            }
+            XCTAssertEqual(sentSession.id, session.id)
+            XCTAssertEqual(sentSession.createdAt, session.createdAt)
+            XCTAssertEqual(sentSession.dedupeKey, session.dedupeKey)
+            XCTAssertTrue(sentSession.hasBeenDispatched)
+            XCTAssertEqual(EventQueue(url: url).items.first, sentSession)
+        }
+    }
+
+    func testATTRevocationDowngradesIDFAToCurrentIDFVWithoutDroppingODM() throws {
+        let original = try report(metadata: eligibility)
+        let pending = PendingReport(path: original.path, body: try XCTUnwrap(enrich(original)),
+            createdAt: now, firstOpenEnrichment: eligibility)
+        let result = try json(XCTUnwrap(enrich(pending, signals: [
+            "device_id": vendorID, "device_id_type": "idfv", "limit_ad_tracking": true,
+        ])))
+        XCTAssertEqual(result["device_id"] as? String, vendorID)
+        XCTAssertEqual(result["device_id_type"] as? String, "idfv")
+        XCTAssertEqual(result["limit_ad_tracking"] as? Bool, true)
+        XCTAssertEqual(result["odm_info"] as? String, "opaque-test-info")
+    }
+
+    func testAuthorizedATTWithUnavailableIDFAKeepsIDFVAndUnrestrictedLAT() throws {
+        let result = try json(XCTUnwrap(enrich(try report(metadata: eligibility), signals: [
+            "device_id": vendorID, "device_id_type": "idfv", "limit_ad_tracking": false,
+        ])))
+        XCTAssertEqual(result["device_id"] as? String, vendorID)
+        XCTAssertEqual(result["device_id_type"] as? String, "idfv")
+        XCTAssertEqual(result["limit_ad_tracking"] as? Bool, false)
+    }
+
     func testConsentWithdrawalStripsSignalsEvenAfterExpiry() throws {
         let original = try report(metadata: eligibility)
         let enriched = try XCTUnwrap(enrich(original))
@@ -91,6 +144,46 @@ final class FirstOpenReportEnrichmentTests: XCTestCase {
             let result = try json(XCTUnwrap(enrich(original, signals: ["device_id": invalid, "device_id_type": "idfa",
                 "limit_ad_tracking": false, "odm_info": String(repeating: "x", count: 4097)])))
             XCTAssertEqual(result as NSDictionary, try json(original.body) as NSDictionary)
+        }
+    }
+
+    func testOdmLimitUsesUTF8BytesAndAcceptsTheExactBoundary() throws {
+        let original = try report(metadata: eligibility)
+        let boundary = String(repeating: "é", count: 2048)
+        XCTAssertEqual(boundary.utf8.count, 4096)
+        let accepted = try json(XCTUnwrap(enrich(original, signals: ["odm_info": boundary])))
+        XCTAssertEqual(accepted["odm_info"] as? String, boundary)
+        let rejected = try json(XCTUnwrap(enrich(original, signals: ["odm_info": boundary + "x"])))
+        XCTAssertNil(rejected["odm_info"])
+        XCTAssertEqual(rejected as NSDictionary, try json(original.body) as NSDictionary)
+    }
+
+    func testEnrichmentDeadlineIsInclusiveButLateSignalsCannotExtendIt() throws {
+        let original = try report(metadata: eligibility)
+        let accepted = try json(XCTUnwrap(enrich(original, time: eligibility.expiresAt)))
+        XCTAssertEqual(accepted["device_id"] as? String, advertisingID)
+        XCTAssertEqual(accepted["odm_info"] as? String, "opaque-test-info")
+        XCTAssertNil(enrich(original, time: eligibility.expiresAt.addingTimeInterval(0.001)))
+
+        let pending = PendingReport(path: original.path,
+            body: try JSONSerialization.data(withJSONObject: accepted),
+            createdAt: now, firstOpenEnrichment: eligibility)
+        let scrubbed = try json(XCTUnwrap(enrich(pending, signals: [
+            "device_id": vendorID, "device_id_type": "idfv", "limit_ad_tracking": true,
+            "odm_info": "too-late-info",
+        ], time: eligibility.expiresAt.addingTimeInterval(1))))
+        XCTAssertNil(scrubbed["device_id"])
+        XCTAssertNil(scrubbed["device_id_type"])
+        XCTAssertNil(scrubbed["limit_ad_tracking"])
+        XCTAssertEqual(scrubbed["odm_info"] as? String, "opaque-test-info")
+    }
+
+    func testMalformedOrMismatchedBodyCannotAcquireSignals() throws {
+        for body in [Data("not-json".utf8), Data("[]".utf8), Data("{}".utf8),
+                     Data(#"{"install_uid":"install-b"}"#.utf8)] {
+            let pending = PendingReport(path: "sdk/session", body: body, createdAt: now,
+                firstOpenEnrichment: eligibility)
+            XCTAssertNil(enrich(pending))
         }
     }
 
@@ -130,6 +223,44 @@ final class FirstOpenReportEnrichmentTests: XCTestCase {
             XCTAssertEqual(retry.body, dispatched.body)
             XCTAssertEqual(retry.attempts, 1)
             XCTAssertEqual(retry.nextAttemptAt, now.addingTimeInterval(30))
+        }
+    }
+
+    func testAttemptCountAloneFreezesBytesEvenWithoutDispatchedMarker() throws {
+        try withQueue { queue, url in
+            let original = try report(path: "install", metadata: eligibility, attempts: 1)
+            XCTAssertFalse(original.hasBeenDispatched)
+            XCTAssertNotNil(queue.enqueue(original))
+            let restarted = EventQueue(url: url)
+            XCTAssertEqual(restarted.enqueue(try report(path: "install", metadata: eligibility)), original.id)
+            let retry = try XCTUnwrap(restarted.prepareNextForDispatch {
+                _ in XCTFail("Attempted bodies must not be enriched"); return nil
+            })
+            XCTAssertEqual(retry.body, original.body)
+            XCTAssertEqual(retry.attempts, 1)
+            XCTAssertTrue(retry.hasBeenDispatched)
+            XCTAssertNil(retry.firstOpenEnrichment)
+            XCTAssertEqual(EventQueue(url: url).items.first, retry)
+        }
+    }
+
+    func testConsentWithdrawalAfterRestartIsDurablyScrubbedBeforeFirstAttempt() throws {
+        try withQueue { queue, url in
+            let original = try report(metadata: eligibility)
+            let pending = PendingReport(path: original.path, body: try XCTUnwrap(enrich(original)),
+                createdAt: now, firstOpenEnrichment: eligibility)
+            XCTAssertNotNil(queue.enqueue(pending))
+            let restarted = EventQueue(url: url)
+            let scrubbed = try XCTUnwrap(restarted.prepareNextForDispatch {
+                self.enrich($0, allowed: false, time: self.now.addingTimeInterval(601))
+            })
+            let body = try json(scrubbed.body)
+            for key in ["odm_info", "device_id", "device_id_type", "limit_ad_tracking"] {
+                XCTAssertNil(body[key], key)
+            }
+            XCTAssertEqual(body["event_id"] as? String, "event-a")
+            XCTAssertEqual(EventQueue(url: url).items.first, scrubbed)
+            XCTAssertTrue(scrubbed.hasBeenDispatched)
         }
     }
 

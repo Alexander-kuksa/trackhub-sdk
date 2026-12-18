@@ -53,7 +53,7 @@ for (const mode of ['active', 'passive']) {
         assert(matching.some(item => item.body.odm_info === 'loopback-odm-fixture'), `${mode}: missing ODM on ${route}`);
       }
     }
-    assert(received.some(item => item.body?.sdk_version === '3.1.4'), `${mode}: SDK version`);
+    assert(received.some(item => item.body?.sdk_version === '3.1.5'), `${mode}: SDK version`);
     const installs = received.filter(item => item.path.endsWith('/install'));
     const firstOpens = installs.filter(item => item.body?.occurred_at);
     assert.equal(firstOpens.length, 1, `${mode}: restarting to refresh consent must not create another first_open`);

@@ -75,7 +75,7 @@ public enum TrackHubSalesEvent: String, Sendable, Equatable {
 
 public enum TrackHub {
     /// SDK version reported to the platform for integration detection.
-    public static let sdkVersion = "3.1.4"
+    public static let sdkVersion = "3.1.5"
 
     private static let queue = DispatchQueue(label: "com.trackhub.sdk")
     private static var config: Config?
@@ -107,8 +107,12 @@ public enum TrackHub {
     private static var identifierForVendorSnapshot: String?
     private static var attributionCompletions: [(TrackHubAttribution?) -> Void] = []
     private static var trackingDisabled = false
-    private static var attConsentDelayActive = false
+    private static var attConsentDelay = ATTConsentDelayState()
     private static var attConsentDelayWorkItem: DispatchWorkItem?
+    private static var attConsentStatusCheckWorkItem: DispatchWorkItem?
+    // Begun on the main thread while the app enters the background; ended on
+    // `queue` once the one-shot install has left the device, or by iOS.
+    private static let firstOpenBackgroundTask = makeFirstOpenBackgroundTask()
     // The fetch generation outlives the five-second delivery hold. Google may
     // complete later while the independent ATT hold is still active; that
     // valid value must still enrich the buffered install (or, after delivery,
@@ -193,6 +197,7 @@ public enum TrackHub {
     private static let runtimeCircuitMarkerKey = "trackhub.runtime_circuit.last_run.v1"
     private static let iso8601 = ISO8601DateFormatter()
     private static let callbackTimeout: TimeInterval = 15
+    private static let attConsentStatusCheckInterval: TimeInterval = 1
     private static let maxOdmInfoWaitingInterval: TimeInterval = 15
     private static let maxReportBytes = EventQueue.defaultMaxItemBytes
     private static let retryBaseInterval: TimeInterval = 1
@@ -548,8 +553,9 @@ public enum TrackHub {
         }
         #if os(iOS) && canImport(AppTrackingTransparency) && canImport(AdSupport)
         DispatchQueue.main.async {
-            let usage = Bundle.main.object(forInfoDictionaryKey: "NSUserTrackingUsageDescription") as? String
-            guard usage?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false else {
+            guard hasTrackingUsageDescription(
+                Bundle.main.object(forInfoDictionaryKey: "NSUserTrackingUsageDescription")
+            ) else {
                 log("NSUserTrackingUsageDescription is missing — ATT prompt skipped")
                 queue.async {
                     finishATTConsentDelay(reason: "usage description missing")
@@ -562,8 +568,8 @@ public enum TrackHub {
                 queue.async {
                     // Apple can return notDetermined without presenting a prompt
                     // when the app is inactive or another permission sheet is
-                    // already visible. Keep waiting in that case; a later retry
-                    // or the hard timeout will release the first session.
+                    // already visible. Keep waiting in that case; a later retry,
+                    // leaving the app or the hard timeout releases the first session.
                     if mapped != .notDetermined {
                         finishATTConsentDelay(reason: "ATT resolved: \(mapped.rawValue)")
                     }
@@ -580,7 +586,7 @@ public enum TrackHub {
     /// Bounded first-session wait. It defaults to 120 seconds and is capped at
     /// 360 seconds. Set it to zero only when the host intentionally does not
     /// run an ATT flow. Only TrackHub's first install/session/event delivery
-    /// waits for ATT or the timeout.
+    /// waits for ATT, the app leaving the foreground, or the timeout.
     @_spi(Testing) public static func normalizedATTConsentWaitingInterval(
         _ value: TimeInterval
     ) -> TimeInterval {
@@ -617,6 +623,8 @@ public enum TrackHub {
     ) -> Bool {
         hasProvider && !hasExplicitInfo && !hasCachedInfo && !installAlreadySent && !privacyStopped
     }
+
+    private static var attConsentDelayActive: Bool { attConsentDelay.isActive }
 
     private static var firstOpenDeliveryDelayActive: Bool {
         attConsentDelayActive || odmDeliveryState.deliveryDelayActive
@@ -715,12 +723,47 @@ public enum TrackHub {
         waitingInterval: TimeInterval,
         status: TrackHubTrackingAuthorizationStatus,
         installAlreadySent: Bool,
-        integrationTest: Bool
+        integrationTest: Bool,
+        hasTrackingUsageDescription: Bool,
+        backgroundDeliveryActive: Bool
     ) -> Bool {
         normalizedATTConsentWaitingInterval(waitingInterval) > 0 &&
             status == .notDetermined &&
             !installAlreadySent &&
-            !integrationTest
+            !integrationTest &&
+            hasTrackingUsageDescription &&
+            // A repeated start while the app is in the background (for
+            // example a React Native bundle reload) must not stall the
+            // install that leaving the app has just released.
+            !backgroundDeliveryActive
+    }
+
+    /// Apple's prompt cannot be requested without a non-empty
+    /// `NSUserTrackingUsageDescription`, so no ATT result can end such a hold.
+    @_spi(Testing) public static func hasTrackingUsageDescription(_ value: Any?) -> Bool {
+        (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
+    /// Main thread, inside didEnterBackground. Only an installation whose
+    /// first open has not been acknowledged can need background time.
+    @_spi(Testing) public static func shouldBeginFirstOpenBackgroundTask(
+        installAcknowledged: Bool,
+        privacyStopped: Bool,
+        runtimeCircuitOpen: Bool
+    ) -> Bool {
+        !installAcknowledged && !privacyStopped && !runtimeCircuitOpen
+    }
+
+    /// The background task lasts while the one-shot install has not left the
+    /// device: an ATT hold that will build it, or the queued report itself.
+    /// Background handling can only turn the first into the second, so an
+    /// earlier evaluation cannot end time that later work still needs.
+    @_spi(Testing) public static func shouldKeepFirstOpenBackgroundTask(
+        attConsentDelayActive: Bool,
+        installQueued: Bool,
+        measurementStopped: Bool
+    ) -> Bool {
+        !measurementStopped && (attConsentDelayActive || installQueued)
     }
 
     // On `queue`. Apple registration/schema work continues immediately; only
@@ -729,46 +772,179 @@ public enum TrackHub {
     private static func startATTConsentDelayIfNeeded() {
         attConsentDelayWorkItem?.cancel()
         attConsentDelayWorkItem = nil
-        attConsentDelayActive = false
+        attConsentStatusCheckWorkItem?.cancel()
+        attConsentStatusCheckWorkItem = nil
+        attConsentDelay.release()
         #if os(iOS) && canImport(AppTrackingTransparency)
         guard let config else { return }
         let status = trackingAuthorizationStatus(ATTrackingManager.trackingAuthorizationStatus)
         let installAlreadySent = UserDefaults.standard.bool(forKey: installSentKey)
+        let hasUsageDescription = hasTrackingUsageDescription(
+            Bundle.main.object(forInfoDictionaryKey: "NSUserTrackingUsageDescription")
+        )
         guard shouldDelayFirstSessionForATT(
             waitingInterval: config.attConsentWaitingInterval,
             status: status,
             installAlreadySent: installAlreadySent,
-            integrationTest: config.integrationTestToken != nil
-        ) else { return }
+            integrationTest: config.integrationTestToken != nil,
+            hasTrackingUsageDescription: hasUsageDescription,
+            backgroundDeliveryActive: firstOpenBackgroundTask.isActive
+        ) else {
+            if !hasUsageDescription, status == .notDetermined, !installAlreadySent {
+                log("NSUserTrackingUsageDescription is missing — first-session ATT wait disabled")
+            }
+            return
+        }
 
+        let now = Date()
         let interval = remainingATTConsentWaitingInterval(
             waitingInterval: config.attConsentWaitingInterval,
             firstOpenAt: resolveFirstOpenAt(),
-            now: Date()
+            now: now
         )
         guard interval > 0 else {
             return log("first-session ATT wait deadline already elapsed")
         }
-        attConsentDelayActive = true
+        let token = UUID()
+        attConsentDelay.start(token: token, deadline: now.addingTimeInterval(interval))
         let workItem = DispatchWorkItem {
-            finishATTConsentDelay(reason: "timeout after \(Int(interval))s")
+            guard attConsentDelay.expire(token: token) else { return }
+            attConsentDelayDidEnd(reason: "timeout after \(Int(interval))s")
         }
         attConsentDelayWorkItem = workItem
         queue.asyncAfter(deadline: .now() + interval, execute: workItem)
+        scheduleATTConsentStatusCheck()
         log("first session waiting up to \(Int(interval))s for ATT")
         #endif
     }
 
-    // On `queue`. Idempotent so ATT completion and timeout may race safely.
+    // On `queue`. Apple posts no notification for an ATT decision, and a
+    // prompt the host shows through ATTrackingManager has no TrackHub
+    // callback. Check once per second while the hold lasts; the hold always
+    // ends when the app leaves the foreground, so this never runs there.
+    private static func scheduleATTConsentStatusCheck() {
+        let workItem = DispatchWorkItem {
+            attConsentStatusCheckWorkItem = nil
+            observeATTConsentStatus()
+            if attConsentDelayActive { scheduleATTConsentStatusCheck() }
+        }
+        attConsentStatusCheckWorkItem = workItem
+        queue.asyncAfter(deadline: .now() + attConsentStatusCheckInterval, execute: workItem)
+    }
+
+    // On `queue`. Ends the hold once ATT is resolved by any caller, or when
+    // its wall-clock deadline passed while the suspended timer could not run.
+    private static func observeATTConsentStatus() {
+        #if os(iOS) && canImport(AppTrackingTransparency)
+        let status = trackingAuthorizationStatus(ATTrackingManager.trackingAuthorizationStatus)
+        if attConsentDelay.observe(status: status, now: Date()) {
+            attConsentDelayDidEnd(reason: status == .notDetermined
+                ? "deadline elapsed"
+                : "ATT resolved: \(status.rawValue)")
+        }
+        #endif
+    }
+
+    // On `queue`. Idempotent so ATT completion, app lifecycle and timeout may
+    // race safely.
     private static func finishATTConsentDelay(reason: String) {
-        guard attConsentDelayActive else { return }
-        attConsentDelayActive = false
+        guard attConsentDelay.release() else { return }
+        attConsentDelayDidEnd(reason: reason)
+    }
+
+    // On `queue`, exactly once per hold, after the state transition.
+    private static func attConsentDelayDidEnd(reason: String) {
         attConsentDelayWorkItem?.cancel()
         attConsentDelayWorkItem = nil
+        attConsentStatusCheckWorkItem?.cancel()
+        attConsentStatusCheckWorkItem = nil
         log("first-session ATT wait ended (\(reason))")
         reportInstallIfNeeded()
         flush()
         fetchAttributionIfNeeded()
+    }
+
+    private static func makeFirstOpenBackgroundTask() -> BackgroundDeliveryTask {
+        #if os(iOS)
+        // Resolved on the main thread by `begin`. `end` must stay synchronous
+        // (the expiry handler has to end the task before it returns), and
+        // UIKit allows endBackgroundTask from any thread.
+        let resolved = ResolvedApplication()
+        return BackgroundDeliveryTask(
+            begin: { expiration in
+                guard let application = sharedApplication() else { return nil }
+                resolved.store(application)
+                let identifier = application.beginBackgroundTask(
+                    withName: "TrackHub first-open delivery"
+                ) {
+                    expiration()
+                    log("first-open background time expired — the install stays queued")
+                }
+                return identifier == .invalid ? nil : identifier.rawValue
+            },
+            end: { identifier in
+                resolved.load()?.endBackgroundTask(UIBackgroundTaskIdentifier(rawValue: identifier))
+            }
+        )
+        #else
+        return BackgroundDeliveryTask(begin: { _ in nil }, end: { _ in })
+        #endif
+    }
+
+    #if os(iOS)
+    private final class ResolvedApplication: @unchecked Sendable {
+        private let lock = NSLock()
+        private var application: UIApplication?
+
+        func store(_ value: UIApplication) {
+            lock.lock()
+            application = value
+            lock.unlock()
+        }
+
+        func load() -> UIApplication? {
+            lock.lock()
+            defer { lock.unlock() }
+            return application
+        }
+    }
+
+    // UIApplication.shared is unavailable to app-extension-safe builds, so it
+    // is resolved at runtime. An extension has no application object and
+    // therefore receives no background task.
+    private static func sharedApplication() -> UIApplication? {
+        let selector = NSSelectorFromString("sharedApplication")
+        guard UIApplication.responds(to: selector) else { return nil }
+        return UIApplication.perform(selector)?.takeUnretainedValue() as? UIApplication
+    }
+    #endif
+
+    // Main thread, synchronously inside didEnterBackground: once it returns,
+    // iOS may suspend the process before `queue` has queued and sent the
+    // install.
+    private static func beginFirstOpenBackgroundTaskIfNeeded() {
+        guard shouldBeginFirstOpenBackgroundTask(
+            installAcknowledged: UserDefaults.standard.bool(forKey: installSentKey),
+            privacyStopped: isPrivacyStopRequested(),
+            runtimeCircuitOpen: isRuntimeCircuitOpen()
+        ) else { return }
+        if firstOpenBackgroundTask.begin() {
+            log("first-open delivery continues in background")
+        }
+    }
+
+    // On `queue`. Other buffered reports stay durable for the next launch or
+    // foreground; only the first open is worth extra background time.
+    private static func finishFirstOpenBackgroundTaskIfIdle() {
+        guard firstOpenBackgroundTask.isActive, !shouldKeepFirstOpenBackgroundTask(
+            attConsentDelayActive: attConsentDelayActive,
+            installQueued: eventQueue?.undeliveredProductionInstall != nil,
+            measurementStopped: config == nil || trackingDisabled
+                || isPrivacyStopRequested() || isRuntimeCircuitOpen()
+        ) else { return }
+        if firstOpenBackgroundTask.end() {
+            log("first-open background delivery finished")
+        }
     }
 
     /// Provide the Firebase `app_instance_id` (from `Analytics.appInstanceID()`),
@@ -1056,6 +1232,10 @@ public enum TrackHub {
            normalizedDeduplicationId.utf8.count > 256 {
             return log("trackEvent deduplicationId exceeds 256 UTF-8 bytes — skipped")
         }
+        guard let callbackSnapshot = EventParameterSnapshot.copy(callbackParams),
+              let partnerSnapshot = EventParameterSnapshot.copy(partnerParams) else {
+            return log("trackEvent parameters exceed safe JSON limits — skipped")
+        }
         queue.async {
             guard !isRuntimeCircuitOpen() else { return }
             guard config != nil else { return log("trackEvent(\(name)) before start — skipped") }
@@ -1084,10 +1264,13 @@ public enum TrackHub {
             }
             appendOdmInfo(to: &body)
             appendAppConversionDeviceIdentifier(to: &body)
-            if !callbackParams.isEmpty { body["callback_params"] = callbackParams }
-            if !partnerParams.isEmpty { body["partner_params"] = partnerParams }
+            if !callbackSnapshot.isEmpty { body["callback_params"] = callbackSnapshot }
+            if !partnerSnapshot.isEmpty { body["partner_params"] = partnerSnapshot }
             send(path: "sdk/track", body: body)
         }
+        // The internal order annotation has no conversion value. Never let
+        // a wildcard conversion schema count it as a second purchase.
+        guard normalizedName != "th_order_context" else { return }
         track(
             normalizedName,
             adAttributionTarget: adAttributionTarget,
@@ -1300,8 +1483,11 @@ public enum TrackHub {
         #if os(iOS)
         if lifecycleObserver == nil {
             lifecycleObserver = LifecycleObserver(
-                onForeground: { queue.async { handleForeground() } },
-                onBackground: { queue.async { handleBackground() } }
+                onForeground: { queue.async { handleDidBecomeActive() } },
+                onBackground: {
+                    beginFirstOpenBackgroundTaskIfNeeded()
+                    queue.async { handleBackground() }
+                }
             )
         }
         if beginForeground { handleForeground() } // the launch foreground
@@ -1364,12 +1550,30 @@ public enum TrackHub {
         }
     }
 
-    private static func handleBackground() { sessionTracker?.background() }
+    // On `queue`. didBecomeActive also follows Apple's ATT alert, so a prompt
+    // the host presented through ATTrackingManager itself ends the hold here
+    // without waiting for the next status check.
+    private static func handleDidBecomeActive() {
+        observeATTConsentStatus()
+        handleForeground()
+    }
+
+    // On `queue`. A suspended process cannot run the hold timer and the user
+    // may never return: queue the install now and send it under the
+    // background task begun on the main thread.
+    private static func handleBackground() {
+        sessionTracker?.background()
+        finishATTConsentDelay(reason: "app entered background")
+        finishFirstOpenBackgroundTaskIfIdle()
+    }
 
     // MARK: - Install
 
     private static func reportInstallIfNeeded() {
         guard !isRuntimeCircuitOpen() else { return }
+        // send() would refuse the report anyway, but resolving install_uid
+        // first would write a new identity after a privacy erasure.
+        guard !trackingDisabled, !isPrivacyStopRequested() else { return }
         guard let config else { return }
         let isIntegrationTest = config.integrationTestToken != nil
         let defaults = UserDefaults.standard
@@ -1878,7 +2082,7 @@ public enum TrackHub {
         ) {
             for file in files where file.lastPathComponent.hasPrefix("trackhub_privacy_")
                 && file.lastPathComponent != "trackhub_privacy_v2.json" {
-                if let data = try? Data(contentsOf: file), data.count <= 1_024 {
+                if let data = try? BoundedFile.read(file, maxBytes: 1_024) {
                     candidates.append((data, file, nil))
                 }
             }
@@ -1930,11 +2134,11 @@ public enum TrackHub {
 
     private static func loadPendingErasure() -> PendingPrivacyErasure? {
         let file = pendingErasureFileURL()
-        if let data = try? Data(contentsOf: file), data.count <= 1_024,
+        if let data = try? BoundedFile.read(file, maxBytes: 1_024),
            let pending = try? JSONDecoder().decode(PendingPrivacyErasure.self, from: data) {
             return pending
         }
-        guard let legacy = UserDefaults.standard.data(forKey: privacyPendingKey),
+        guard let legacy = UserDefaults.standard.data(forKey: privacyPendingKey), legacy.count <= 1_024,
               let pending = try? JSONDecoder().decode(PendingPrivacyErasure.self, from: legacy)
         else { return nil }
         _ = persistPendingErasure(pending)
@@ -1949,10 +2153,18 @@ public enum TrackHub {
         odmInfoDelayWorkItem?.cancel()
         odmInfoDelayWorkItem = nil
         odmDeliveryState.cancel()
+        // End the ATT hold without its release effects: building the install
+        // would resolve, and so recreate, the erased installation identity.
+        attConsentDelayWorkItem?.cancel()
+        attConsentDelayWorkItem = nil
+        attConsentStatusCheckWorkItem?.cancel()
+        attConsentStatusCheckWorkItem = nil
+        attConsentDelay.release()
         deliveryCompletions.removeAll()
         currentAttributionSnapshot = nil
         attributionFetchInFlight = false
         sessionTracker = nil
+        firstOpenBackgroundTask.end()
         if eventQueue?.removeAll() == false {
             log("privacy erasure could not clear the offline queue")
         }
@@ -2346,6 +2558,7 @@ public enum TrackHub {
                     responseData: responseData
                 )
                 flush()
+                finishFirstOpenBackgroundTaskIfIdle()
             }
         }
     }

@@ -1,8 +1,8 @@
-# TrackHub iOS 3.1.4 integration reference
+# TrackHub iOS 3.1.5 integration reference
 
-Install the `3.1.4` source tag from the
+Install the `3.1.5` source tag from the
 [TrackHub Swift package](https://github.com/Alexander-kuksa/trackhub-sdk).
-Pin **Exact Version 3.1.4** and commit the host application's `Package.resolved`.
+Pin **Exact Version 3.1.5** and commit the host application's `Package.resolved`.
 Do not change the resolved dependency set between QA and Release upload.
 OpenAI delivery also requires the matching server migration and production rollout;
 SDK installation alone does not confirm that server release gate is complete.
@@ -261,7 +261,7 @@ truthful metadata but does not apply legal delivery suppression unless the opera
 `LEGAL_DELIVERY_FILTERS_ENABLED`. Review actual wire diagnostics and obtain privacy approval;
 this describes technical behavior, not compliance certification.
 
-OpenAI Ads consent is separate in 3.1.4: `openAiAdsConsent` carries `measurement`, `userData`
+OpenAI Ads consent is separate in 3.1.5: `openAiAdsConsent` carries `measurement`, `userData`
 and `personalization` tri-state signals; `updateOpenAiAdsConsent` updates the snapshot.
 Only an explicit OpenAI measurement grant permits that destination. Unknown/omitted blocks
 OpenAI, not Google. ATT authorization and Google consent do not substitute for this grant.
@@ -354,7 +354,7 @@ TrackHub.attribution { snapshot in
 
 ## Release checklist
 
-1. Resolve TrackHub **3.1.4** and confirm the dependency graph contains no Apphud or RevenueCat through TrackHub.
+1. Resolve TrackHub **3.1.5** and confirm the dependency graph contains no Apphud or RevenueCat through TrackHub.
 2. For Google-promoted iOS apps, select `TrackHubGoogleODM`, verify the resolved Google ODM/Firebase versions, and start through `TrackHubGoogleODM.start`.
 3. Add a truthful `NSUserTrackingUsageDescription`; present the host explanation and call `requestAppTrackingTransparency` while the app is active.
 4. If Singular coexists and Daively owns conversion values, set `manualSkanConversionManagement = true`; keep Singular ODM enabled when its external reporting is required.
@@ -378,3 +378,24 @@ This is an intentional clean break made before commercial integrations. Remove
 any assumption that TrackHub starts after Apphud or reads it automatically. Add
 the explicit `setExternalIdentity` line only when a provider link is wanted.
 There is no dual 2.x/3.x server intake for native SDK reports.
+
+## Separate subscription journeys
+
+Create an immutable context per checkout. Reuse the attempt ID for the steps
+of that checkout, including the final verified purchase. Use a different
+attempt for each new checkout, including overlapping image and video plans.
+
+```swift
+let checkout = TrackHubFunnelContext(feature: "video", placement: "editor_export",
+    funnel: "creator", acquisition: "web", sku: "video.monthly",
+    attempt: UUID().uuidString)
+TrackHub.trackFunnelEvent("pw_shown", context: checkout)
+TrackHub.trackFunnelEvent("purchase_cta_tapped", context: checkout)
+// In the verified StoreKit success handler for that attempt:
+// TrackHub.trackPurchaseObserved(transaction, context: checkout)
+```
+
+Keep the context with the pending checkout. Never use the last visible paywall
+as a fallback. Send only non-personal labels. Check the Bool for validation.
+Only the billing provider confirms money or entitlements. Your app retains
+ownership of verification and finishing the transaction.

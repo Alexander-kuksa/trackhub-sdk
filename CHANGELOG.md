@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.1.5 — 2026-12-18
+
+- Add per-checkout funnel events and verified order context for independent subscriptions.
+- Bound queue files and event parameters, harden launch, consent delay and background delivery.
+- Keep internal purchase context separate from conversion value updates.
+
 ## 3.1.4 — 2026-09-14
 
 - Add independent OpenAI measurement, user-data and personalization consent
