@@ -233,6 +233,19 @@ ignores it.
 When upgrading from 3.0.2, the SDK deletes the retired install-scoped geography
 cache and removes any queued `install_geo_refresh` report before delivery.
 
+## Identifier and link handling
+
+Follow [Apple's privacy guidance](https://developer.apple.com/support/user-privacy-and-data-use/).
+A timeout does not grant tracking permission. Do not use IDFV or another
+identifier to track across other companies' apps or sites after an ATT refusal.
+Review the actual fields sent by the app and its partners. Defer affected
+processing if it cannot be isolated from activity that requires permission.
+
+Only pass expected campaign links when permitted. Reject unexpected hosts,
+paths and parameters. Keep contact details, credentials and session tokens
+out of measurement URLs, callback parameters and logs. Use test links in an
+isolated destination for validation.
+
 ## Consent defaults
 
 The host app supplies the consent UI. Record the user's decision and give
