@@ -26,6 +26,10 @@ blocking or crashing the host application; the next launch retries.
 
 ## Google integrated conversion measurement (3.1.3 recommended)
 
+Check [consent defaults](#consent-defaults) before running these examples.
+`savedGoogleConsent` is the current full app decision. Configure the Google
+measurement adapter only when permitted. Use one startup path.
+
 For iOS applications promoted by Google, select the `TrackHubGoogleODM` Swift
 package product. It adds Google's official On-Device Measurement runtime as an
 optional adapter while the provider-neutral `TrackHub` core stays independent:
@@ -35,6 +39,7 @@ import TrackHub
 import TrackHubGoogleODM
 
 var config = TrackHubConfig(sdkKey: "<DAIVELY_SDK_KEY>")
+config.googleAdsConsent = savedGoogleConsent
 TrackHubGoogleODM.start(config)
 ```
 
@@ -59,6 +64,7 @@ import GoogleAdsOnDeviceConversion
 import TrackHub
 
 var config = TrackHubConfig(sdkKey: "<DAIVELY_SDK_KEY>")
+config.googleAdsConsent = savedGoogleConsent
 config.googleOnDeviceMeasurementInfoProvider = { firstOpenAt, completion in
     ConversionManager.sharedInstance.setFirstLaunchTime(firstOpenAt)
     ConversionManager.sharedInstance.fetchAggregateConversionInfo(for: .installation) {
@@ -107,6 +113,7 @@ import TrackHub
 import TrackHubGoogleODM
 
 var config = TrackHubConfig(sdkKey: "<DAIVELY_SDK_KEY>")
+config.googleAdsConsent = savedGoogleConsent
 TrackHubGoogleODM.start(config)
 
 // Present your own contextual explanation first, while the app is active.
@@ -133,6 +140,7 @@ Choose once in the startup configuration, before calling either start helper:
 
 ```swift
 var config = TrackHubConfig(sdkKey: "<DAIVELY_SDK_KEY>")
+config.googleAdsConsent = savedGoogleConsent
 config.appleAttributionMode = .passive // AppsFlyer / Singular / Adjust owns Apple CVs
 TrackHubGoogleODM.start(config)
 ```
@@ -225,17 +233,42 @@ ignores it.
 When upgrading from 3.0.2, the SDK deletes the retired install-scoped geography
 cache and removes any queued `install_geo_refresh` report before delivery.
 
-## Consent defaults (3.0.3)
+## Consent defaults
 
-`TrackHubGoogleAdsConsent()` defaults both signals to `.unknown`, and the public
-consent API is optional for a basic integration. TrackHub never presents a
-second Google consent UI. Daively fills missing signals with `GRANTED`
-globally, including confirmed EEA and unknown geography. An explicit CMP value
-always wins. Confirmed-EEA and unknown-geo grants are observable server-side
-and have separate operator kill switches. ATT authorization only makes IDFA
-technically available; it never changes either Google consent value. With
-missing EEA consent, the independent server default supplies the effective
-`ad_user_data` grant that can permit IDFA delivery.
+The host app supplies the consent UI. Record the user's decision and give
+them a way to withdraw it. Treat `adUserData` and `adPersonalization` as
+separate choices. Device permissions and identifier availability cannot
+establish consent. Configure Firebase separately if it is used.
+
+Read the saved decision for each purpose
+before startup and pass the complete snapshot as `googleAdsConsent`. Use `granted`
+only for an affirmative choice, `denied` for refusal or withdrawal and `unknown` if
+there is no recorded decision. Omitting a field can reset that choice to unknown.
+If required permission is missing, wait before the affected processing, including
+handling campaign links. Defer startup if those operations cannot be isolated.
+
+Missing values can permit sharing. The December 2026 server release defaults missing
+Google fields to denied for confirmed EEA, UK and Swiss traffic unless overridden.
+For other or unknown locations they can resolve to granted. Explicit refusals
+take precedence in consent metadata. Destination filters determine which data
+can still leave the server. Check the effective settings and actual outbound
+fields in a test destination. See [Google's EU user consent policy](https://www.google.com/about/company/user-consent-policy/)
+and [Firebase consent mode](https://developers.google.com/tag-platform/security/guides/app-consent).
+
+Persist a change first, immediately stop affected app operations and send the
+latest full snapshot with `updateGoogleAdsConsent`. Recheck the saved decision
+after startup and on relaunch. Do not assume a pending update has been applied
+or that an in-process retry can recover a failed initialization.
+
+Track an erasure request until confirmed. Invalidate pending work and ignore
+late responses from an older privacy state. Keep measurement stopped if
+listener cleanup or deletion fails. Confirm storage and server
+state after an offline relaunch. For React Native, also check the wrapper's
+startup queue and URL listener cleanup.
+
+ATT authorization controls access to IDFA. Neither ATT authorization nor the
+presence of IDFV is a Google consent decision. Verify the behavior with ATT
+denied, restricted and still undetermined. Check the consent fields independently.
 
 ## Public methods
 
@@ -251,7 +284,7 @@ missing EEA consent, the independent server default supplies the effective
 | `requestAppTrackingTransparency` | Host-triggered ATT prompt |
 | `updateGoogleAdsConsent` / `updatePIPLConsent` | Change consent after startup |
 | `updateCountryCode` | Change a trusted country fallback |
-| `gdprForgetMe` | Immediate stop plus durable installation erasure |
+| `gdprForgetMe` | Request a local stop and installation erasure. Verify server completion separately. |
 
 The SDK creates a new session after more than 30 minutes in background. A deep
 link can force a re-engagement session immediately.
